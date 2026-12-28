@@ -39,6 +39,21 @@ class WordApi {
     );
   }
 
+  private async getSelectedJabRefCitation(
+    context: Word.RequestContext
+  ): Promise<Word.ContentControl | null> {
+    const firstInSelection = context.document.getSelection().contentControls.getFirstOrNullObject();
+    const parentOfSelection = context.document.getSelection().parentContentControlOrNullObject;
+    firstInSelection.load('tag');
+    parentOfSelection.load('tag');
+    await context.sync();
+    const citation = [firstInSelection, parentOfSelection].find(
+      (candidate) =>
+        !candidate.isNullObject && candidate.tag.startsWith(this.JABREF_CITATION_TAG_PREFIX)
+    );
+    return citation || null;
+  }
+
   async getPositionOfNewCitation(): Promise<number> {
     return Word.run(async (context) => {
       const currentPosition = context.document.getSelection();
@@ -63,9 +78,8 @@ class WordApi {
 
   async getPositionOfSelectedCitation(): Promise<number> {
     return Word.run(async (context: Word.RequestContext) => {
-      const currentCitation = context.document
-        .getSelection()
-        .contentControls.getFirstOrNullObject();
+      const currentCitation = await this.getSelectedJabRefCitation(context);
+      if (!currentCitation) return 0;
       const jabRefCitations = await this.getJabRefCitations(context);
       const locationArray = jabRefCitations.map((citation) => {
         const citationToCompareWith = citation.getRange('Whole');
@@ -85,16 +99,8 @@ class WordApi {
 
   async isCitationSelected(): Promise<boolean> {
     return Word.run(async (context: Word.RequestContext) => {
-      const currentSelection = context.document
-        .getSelection()
-        .contentControls.getFirstOrNullObject();
-      context.load(currentSelection, 'tag');
-      currentSelection.load('isNullObject');
-      await context.sync();
-      return (
-        !currentSelection.isNullObject &&
-        currentSelection.tag.includes(this.JABREF_CITATION_TAG_PREFIX)
-      );
+      const citation = await this.getSelectedJabRefCitation(context);
+      return citation !== null;
     }).catch((error) => {
       console.log(`Error: ${JSON.stringify(error)}`);
       if (error instanceof OfficeExtension.Error) {
@@ -131,19 +137,12 @@ class WordApi {
 
   async getItemsInSelectedCitation(): Promise<Array<CitationItem>> {
     return Word.run(async (context: Word.RequestContext) => {
-      const { contentControls } = context.document.getSelection();
-      context.load(contentControls, 'id');
-      await context.sync();
-      if (contentControls.items.length !== 0) {
-        const citation = contentControls.getFirstOrNullObject();
-        context.load(citation, 'tag');
-        await context.sync();
-        if (citation.tag.includes(this.JABREF_CITATION_TAG_PREFIX)) {
-          const tag = JSON.parse(citation.tag.substring(16)) as StatefulCitation;
-          return tag.citationItems;
-        }
-      }
-      return [];
+      const citation = await this.getSelectedJabRefCitation(context);
+      if (!citation) return [];
+      const tag = JSON.parse(
+        citation.tag.substring(this.JABREF_CITATION_TAG_PREFIX_LENGTH)
+      ) as StatefulCitation;
+      return tag.citationItems;
     }).catch((error) => {
       console.log(`Error: ${JSON.stringify(error)}`);
       if (error instanceof OfficeExtension.Error) {
@@ -155,7 +154,8 @@ class WordApi {
 
   removeSelectedCitation = async (): Promise<unknown> =>
     Word.run(async (context) => {
-      context.document.getSelection().contentControls.getFirstOrNullObject().delete(false);
+      const citation = await this.getSelectedJabRefCitation(context);
+      citation?.delete(false);
       return context.sync();
     }).catch((error) => {
       console.log(`Error: ${JSON.stringify(error)}`);
